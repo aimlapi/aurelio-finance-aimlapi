@@ -79,12 +79,12 @@ and [what an AI financial advisor costs](https://github.com/LosaLosSantos/aureli
 
 1. Create an account at <https://openrouter.ai>, add credit, and create a key at
    <https://openrouter.ai/keys>.
-2. Copy `backend/.env.example` to `backend/.env` and set `OPENROUTER_API_KEY`.
+2. Copy `backend/.env.example` to `backend/.env` and set `AIMLAPI_API_KEY`
+   (a key from <https://aimlapi.com/app/keys>) or `OPENROUTER_API_KEY`.
 
-Or use [AI/ML API](https://aimlapi.com) instead: create a key at
-<https://aimlapi.com/app/keys> and set `AIMLAPI_API_KEY` in `backend/.env`. The
-same key runs the web search on its Toolbox. With both keys set, OpenRouter is
-used unless `AURELIO_PROVIDER=aimlapi` says otherwise.
+With no key the app starts on [AI/ML API](https://aimlapi.com); its key also
+runs the web search on its Toolbox. An `OPENROUTER_API_KEY` keeps the app on
+OpenRouter, as before, unless `AURELIO_PROVIDER=aimlapi` says otherwise.
 
 The default model is Claude Opus 5.5 ($4 per million input tokens, $20 per
 million output tokens); you can pick another in the chat. What it cost,

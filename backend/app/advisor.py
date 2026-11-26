@@ -1533,8 +1533,8 @@ PROVIDERS = {
     AIMLAPI: ("AIMLAPI_API_KEY", "AI/ML API", "aimlapi.com"),
 }
 # The gateway when backend/.env names none and holds neither key: what a new
-# install is told to set up first.
-DEFAULT_PROVIDER = OPENROUTER
+# install is told to set up first. An install with either key never reads it.
+DEFAULT_PROVIDER = AIMLAPI
 
 
 def provider() -> str:

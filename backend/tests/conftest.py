@@ -257,6 +257,10 @@ def _no_key_from_backend_env(monkeypatch):
     # and a search backend, so no test meets the reader's.
     for name in ("AIMLAPI_API_KEY", "AURELIO_PROVIDER", "AURELIO_WEB_SEARCH"):
         monkeypatch.delenv(name, raising=False)
+    # The suite was written against OpenRouter, the gateway every install had
+    # before AI/ML API became the one a keyless install starts on: it keeps
+    # testing OpenRouter. test_ai_ml_api_is_a_gateway_too lifts this.
+    monkeypatch.setenv("AURELIO_PROVIDER", "openrouter")
 
 
 @pytest.fixture(autouse=True)

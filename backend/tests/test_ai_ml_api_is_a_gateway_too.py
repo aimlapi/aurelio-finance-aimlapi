@@ -22,6 +22,15 @@ import pytest
 from app import advisor, chat, model_list, websearch
 
 AIML_KEY = "aiml-planted-key"
+
+
+@pytest.fixture(autouse=True)
+def _no_gateway_pinned(monkeypatch):
+    """conftest pins OpenRouter for the rest of the suite; here the gateway is
+    chosen as an install chooses it."""
+    monkeypatch.delenv("AURELIO_PROVIDER", raising=False)
+
+
 OR_KEY = "or-planted-key"
 
 
@@ -187,12 +196,14 @@ def test_the_menu_offers_ai_ml_apis_slugs_on_ai_ml_api(monkeypatch):
     slugs = [slug for slug, _ in chat.curated_models()]
     assert slugs[0] == advisor.DEFAULT_MODEL
     assert "openai/gpt-6.1-sol" in slugs and "openai/gpt-6.1-sol-pro" not in slugs
-    monkeypatch.delenv("AIMLAPI_API_KEY")
+    monkeypatch.setenv("OPENROUTER_API_KEY", OR_KEY)
     assert chat.curated_models() == chat.CURATED_MODELS
 
 
 def test_each_gateway_keeps_its_own_days_list(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", OR_KEY)
     assert model_list._named(model_list.KEPT) == "model_list"
+    monkeypatch.delenv("OPENROUTER_API_KEY")
     monkeypatch.setenv("AIMLAPI_API_KEY", AIML_KEY)
     assert model_list._named(model_list.KEPT) == "model_list_aimlapi"
 
@@ -295,3 +306,19 @@ def test_with_an_openrouter_key_the_search_stays_on_openrouter(monkeypatch, tool
     monkeypatch.setenv("OPENROUTER_API_KEY", "invalid")
     monkeypatch.setenv("AIMLAPI_API_KEY", AIML_KEY)
     assert websearch.backend() == websearch.OPENROUTER
+
+
+# --- A new install ----------------------------------------------------------------
+
+
+def test_a_new_install_starts_on_ai_ml_api(monkeypatch):
+    assert advisor.provider() == advisor.AIMLAPI
+    with pytest.raises(advisor.AdvisorError, match="AIMLAPI_API_KEY is not set"):
+        advisor._client()
+
+
+def test_an_install_with_only_an_openrouter_key_sees_no_change(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", OR_KEY)
+    assert advisor.provider() == advisor.OPENROUTER
+    assert websearch.backend() == websearch.OPENROUTER
+    assert chat.curated_models() == chat.CURATED_MODELS
