@@ -38,7 +38,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, event  # noqa: E402
 from sqlalchemy.exc import OperationalError  # noqa: E402
 
-from app import advisor, catalogue, composition, database, fx, issuers, model_list, prices  # noqa: E402
+from app import advisor, catalogue, composition, database, fx, issuers, model_list, prices, websearch  # noqa: E402
 from app.database import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -174,6 +174,8 @@ _NETWORK_BOUNDARY = {
     # answer. The public model list, asked once a day and after a refusal,
     # carries no key but is a call all the same.
     advisor: ("call_llm", "call_round", "stream_llm", "_fetch_model_list"),
+    # AI/ML API's Toolbox, which a web search on it posts to with the key.
+    websearch: ("_toolbox_post",),
 }
 
 
@@ -251,6 +253,10 @@ def _no_key_from_backend_env(monkeypatch):
     (brief BB). A test that needs a key sets one: `invalid`, or a planted value
     it then looks for in what was sent."""
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    # The same for AI/ML API's key and the two choices that pick a gateway
+    # and a search backend, so no test meets the reader's.
+    for name in ("AIMLAPI_API_KEY", "AURELIO_PROVIDER", "AURELIO_WEB_SEARCH"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

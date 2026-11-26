@@ -33,10 +33,18 @@ characters, 3.5 to 4.4 seconds and $0.0073 to $0.0074 a search, of which
 $0.007 is Exa's fee and the rest Haiku's tokens; the key was charged what each
 answer reported. No answer carries the query the model searched for, so what
 the reader is shown is the query the app sent.
+
+A second backend, AI/ML API's Toolbox (`TOOLBOX`): one request to its
+`web/search` tool, with the AI/ML API key, carrying the query and the number
+of pages and nothing else. No model runs it, and its answer says what the run
+cost. It is the backend when the app talks to AI/ML API (`advisor.provider`),
+since OpenRouter's server tool is OpenRouter's alone; AURELIO_WEB_SEARCH in
+backend/.env names either backend outright.
 """
 
 from __future__ import annotations
 
+import os
 import urllib.parse
 from dataclasses import dataclass
 
@@ -107,6 +115,126 @@ class Search:
     ran: int = 0
     usage: advisor.Usage | None = None
     failure: str | None = None
+
+
+# --- Which backend -------------------------------------------------------------
+
+OPENROUTER = "openrouter"
+TOOLBOX = "aimlapi"
+
+# AI/ML API's Toolbox: one tool run is one POST, with the AI/ML API key. The
+# key goes to this host only, and no redirect is followed.
+TOOLBOX_RUN_URL = "https://tools.aimlapi.com/v1/tools/run"
+TOOLBOX_TOOL = "web/search"
+TOOLBOX_HOST = "tools.aimlapi.com"
+TOOLBOX_RESULTS = 5
+_EXCERPT_CHARS = 1000
+
+
+def backend() -> str:
+    """The backend a search runs on: AURELIO_WEB_SEARCH when it names one,
+    else the Toolbox when the app talks to AI/ML API, else OpenRouter's."""
+    chosen = (os.getenv("AURELIO_WEB_SEARCH") or "").strip().lower()
+    if chosen in (OPENROUTER, TOOLBOX):
+        return chosen
+    return TOOLBOX if advisor.provider() == advisor.AIMLAPI else OPENROUTER
+
+
+def toolbox_request(query: str) -> dict:
+    """The body one Toolbox search sends: the tool, the query and how many
+    pages, and nothing else."""
+    return {"tool": TOOLBOX_TOOL, "input": {"query": query, "max_results": TOOLBOX_RESULTS}}
+
+
+def _toolbox_post(body: dict, api_key: str) -> dict:
+    """POST one run to the Toolbox and hand back its JSON. Network, so the
+    tests fake it. Raises on a status that is not a success."""
+    import httpx
+
+    if urllib.parse.urlsplit(TOOLBOX_RUN_URL).hostname != TOOLBOX_HOST:
+        raise advisor.AdvisorError("the Toolbox address is not tools.aimlapi.com")
+    response = httpx.post(
+        TOOLBOX_RUN_URL,
+        json=body,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=TIMEOUT_SECONDS,
+        follow_redirects=False,
+    )
+    if response.is_redirect:
+        raise advisor.AdvisorError(
+            f"the Toolbox answered with a redirect ({response.status_code}), which is not followed"
+        )
+    if response.is_error:
+        try:
+            said = response.json().get("error", {}).get("message") or response.text
+        except ValueError:
+            said = response.text
+        raise advisor.AdvisorError(
+            f"AI/ML API refused it with {response.status_code}: {str(said).strip().rstrip('.')[:300]}"
+        )
+    return response.json()
+
+
+def _toolbox_pages(results) -> tuple[WebPage, ...]:
+    """The pages of a Toolbox answer, checked as `_page` checks OpenRouter's."""
+    seen: set[str] = set()
+    pages = []
+    for found in results if isinstance(results, list) else ():
+        if not isinstance(found, dict):
+            continue
+        page = _page(
+            {
+                "type": "url_citation",
+                "url_citation": {
+                    "url": found.get("url"),
+                    "title": found.get("title"),
+                    "content": str(found.get("snippet") or "")[:_EXCERPT_CHARS],
+                },
+            }
+        )
+        if page is not None and page.url not in seen:
+            seen.add(page.url)
+            pages.append(page)
+    return tuple(pages)
+
+
+def _toolbox_search(query: str) -> Search:
+    """One search on the Toolbox. Never raises, as `search`."""
+    api_key = os.getenv("AIMLAPI_API_KEY")
+    if not api_key:
+        return Search(
+            query=query,
+            failure="AIMLAPI_API_KEY is not set in backend/.env, and the web search runs on AI/ML API",
+        )
+    import httpx
+
+    try:
+        answer = _toolbox_post(toolbox_request(query), api_key)
+    except advisor.AdvisorError as exc:
+        return Search(query=query, failure=str(exc).rstrip("."))
+    except httpx.TimeoutException:
+        return Search(query=query, failure=f"it took longer than {TIMEOUT_SECONDS} seconds")
+    except httpx.TransportError:
+        return Search(query=query, failure="AI/ML API could not be reached")
+    except (httpx.HTTPError, ValueError) as exc:
+        return Search(query=query, failure=f"it failed before an answer came back ({type(exc).__name__})")
+    if not isinstance(answer, dict):
+        return Search(query=query, failure="AI/ML API answered with something that is not a search")
+    cost = (answer.get("cost") or {}).get("actual_usd")
+    usage = advisor.Usage(
+        prompt_tokens=None,
+        cached_tokens=None,
+        cost=float(cost) if isinstance(cost, (int, float)) else None,
+    )
+    if answer.get("is_error") or answer.get("status") != "completed":
+        said = (answer.get("error") or {}).get("message") if isinstance(answer.get("error"), dict) else None
+        return Search(
+            query=query,
+            usage=usage,
+            failure=f"the search ended {answer.get('status') or 'without a status'}" + (f": {said}" if said else ""),
+        )
+    pages = _toolbox_pages((answer.get("output") or {}).get("results"))
+    return Search(query=query, pages=pages, ran=1, usage=usage)
 
 
 def request(query: str) -> dict:
@@ -185,6 +313,8 @@ def _failed(error: Exception) -> str:
 def search(query: str) -> Search:
     """Run one web search for `query` and say how it went. Never raises: a
     search that could not run is a `Search` whose `failure` says why."""
+    if backend() == TOOLBOX:
+        return _toolbox_search(query)
     try:
         client = advisor._client().with_options(max_retries=0, timeout=TIMEOUT_SECONDS)
         completion = client.chat.completions.create(**request(query))
@@ -232,7 +362,7 @@ def outcome(found: Search) -> dict:
         return {
             "ok": False,
             "error": (
-                f'The search for "{found.query}" did not run: OpenRouter reported no '
+                f'The search for "{found.query}" did not run: {"OpenRouter" if backend() == OPENROUTER else "AI/ML API"} reported no '
                 "search, so this says nothing about what the web holds."
             ),
         }

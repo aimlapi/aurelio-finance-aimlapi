@@ -266,6 +266,7 @@ def build(path: Path = DEMO_PATH, today: datetime.date | None = None) -> Path:
     # nothing to say that day. The key comes from the environment, or from
     # backend/.env through the import above.
     os.environ.pop("OPENROUTER_API_KEY", None)
+    os.environ.pop("AIMLAPI_API_KEY", None)
 
     try:
         with TestClient(app) as client:

@@ -525,6 +525,25 @@ CURATED_MODELS: tuple[tuple[str, str], ...] = (
     ("moonshotai/kimi-k2.6", "262K context, $0.45 to $1.09 in and $1.89 to $4.60 out per 1M tokens by provider (checked Oct 2026)"),
 )
 
+# The same choice on AI/ML API, whose slugs differ for three of them. Figures
+# from its public list (https://api.aimlapi.com/v1/models?include=all), the
+# chat-completions entries, each with tools, vision and streaming.
+AIMLAPI_CURATED_MODELS: tuple[tuple[str, str], ...] = (
+    ("anthropic/claude-opus-5.5", "the app's built-in default; 1M context, $4 / $20 per 1M tokens (checked Nov 2026)"),
+    ("anthropic/claude-sonnet-4.6", "200K context, $3.17 / $15.87 per 1M tokens (checked Nov 2026)"),
+    ("openai/gpt-6.1-sol", "1.05M context, $2 / $10 per 1M tokens (checked Nov 2026)"),
+    ("alibaba/qwen3.8-max", "1M context, $1.70 / $5.10 per 1M tokens (checked Nov 2026)"),
+    ("moonshot/kimi-k3", "1M context, $3 / $15 per 1M tokens (checked Nov 2026)"),
+)
+
+
+def curated_models() -> tuple[tuple[str, str], ...]:
+    """The menu's curated entries for the gateway in use (`advisor.provider`)."""
+    if advisor.provider() == advisor.AIMLAPI:
+        return AIMLAPI_CURATED_MODELS
+    return CURATED_MODELS
+
+
 _ENV_MODELS = (
     ("OPENROUTER_CHAT_MODEL", "your OPENROUTER_CHAT_MODEL"),
     ("OPENROUTER_MODEL", "your OPENROUTER_MODEL"),
@@ -760,7 +779,7 @@ def available_models(db: Session) -> schemas.ChatModelsRead:
         slug = os.getenv(var)
         if slug and slug not in notes:
             notes[slug] = note
-    for slug, note in CURATED_MODELS:
+    for slug, note in curated_models():
         notes.setdefault(slug, note)
     notes.setdefault(default, "the configured default")
 

@@ -8,6 +8,8 @@ Configuration (from environment / backend/.env):
 - OPENROUTER_API_KEY : required to call the model.
 - OPENROUTER_MODEL   : model slug from https://openrouter.ai/models
                        (default: a Claude Sonnet).
+- AIMLAPI_API_KEY    : AI/ML API (https://aimlapi.com) instead, through
+                       the same SDK at its own base URL (`provider`).
 
 PRIVACY NOTE: this sends the user's financial data to a third-party cloud LLM.
 
@@ -33,6 +35,10 @@ from sqlalchemy.orm import Session
 from app import analytics, catalogue, crud, dated, fx, planning, schemas, sizing
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+# AI/ML API (https://aimlapi.com), the second OpenAI-compatible gateway the app
+# can talk to, with its own key (AIMLAPI_API_KEY). Fixed, like OpenRouter's:
+# the key in backend/.env goes to this host and to no other.
+AIMLAPI_BASE_URL = "https://api.aimlapi.com/v1"
 DEFAULT_MODEL = "anthropic/claude-opus-5.5"
 
 # One sentence of punctuation, for every prompt whose words reach a page: the
@@ -1516,8 +1522,53 @@ def sdk():
     return openai
 
 
+# --- Which gateway -----------------------------------------------------------
+
+OPENROUTER = "openrouter"
+AIMLAPI = "aimlapi"
+# Each gateway's key variable, the name the reader is shown, and the site where
+# its keys and credit are managed.
+PROVIDERS = {
+    OPENROUTER: ("OPENROUTER_API_KEY", "OpenRouter", "openrouter.ai"),
+    AIMLAPI: ("AIMLAPI_API_KEY", "AI/ML API", "aimlapi.com"),
+}
+# The gateway when backend/.env names none and holds neither key: what a new
+# install is told to set up first.
+DEFAULT_PROVIDER = OPENROUTER
+
+
+def provider() -> str:
+    """The gateway every call goes to. AURELIO_PROVIDER when it names one;
+    else OpenRouter when its key is set, so an install that already had
+    OPENROUTER_API_KEY talks to OpenRouter as before whatever else is set;
+    else AI/ML API when its key is set; else DEFAULT_PROVIDER. A key is only
+    ever sent to its own gateway."""
+    chosen = (os.getenv("AURELIO_PROVIDER") or "").strip().lower()
+    if chosen in PROVIDERS:
+        return chosen
+    if os.getenv("OPENROUTER_API_KEY"):
+        return OPENROUTER
+    if os.getenv("AIMLAPI_API_KEY"):
+        return AIMLAPI
+    return DEFAULT_PROVIDER
+
+
+def provider_key() -> str | None:
+    """The key of the gateway in use, None when it is not set."""
+    return os.getenv(PROVIDERS[provider()][0]) or None
+
+
+def provider_name() -> str:
+    """The gateway in use, as the reader is told it."""
+    return PROVIDERS[provider()][1]
+
+
+def _site() -> str:
+    return PROVIDERS[provider()][2]
+
+
 def _client():
-    """The configured OpenRouter client, or an AdvisorError saying what is
+    """The configured gateway's client (`provider`), or an AdvisorError saying what is
     missing. Shared by the one-shot call and the streaming one so the two
     cannot disagree about what "configured" means.
 
@@ -1528,12 +1579,23 @@ def _client():
     and whatever an attempt before the last one cost was in no record. A
     failure is said instead (`_refused`), and the one second ask the app makes
     is its own and said too (`call_llm`, ASKED_AGAIN_ON)."""
-    api_key = os.getenv("OPENROUTER_API_KEY")
+    gateway = provider()
+    variable = PROVIDERS[gateway][0]
+    api_key = os.getenv(variable)
     if not api_key:
         raise AdvisorError(
-            "OPENROUTER_API_KEY is not set. Add it to backend/.env (see .env.example)."
+            f"{variable} is not set. Add it to backend/.env (see .env.example)."
         )
 
+    if gateway == AIMLAPI:
+        # No redirect is followed, so the key in the Authorization header
+        # never leaves api.aimlapi.com, whatever a response points at.
+        return sdk().OpenAI(
+            base_url=AIMLAPI_BASE_URL,
+            api_key=api_key,
+            max_retries=0,
+            http_client=sdk().DefaultHttpxClient(follow_redirects=False),
+        )
     return sdk().OpenAI(
         base_url=OPENROUTER_BASE_URL,
         api_key=api_key,
@@ -1563,6 +1625,10 @@ MODEL_VARIABLES = (
 # (`model_list`) and after it has refused a call, with no key and nothing of the
 # reader's in the request.
 MODEL_LIST_URL = "https://openrouter.ai/api/v1/models"
+# AI/ML API's public list, which also needs no key. It lists every endpoint of
+# every model; the chat speaks chat completions, so only those entries count.
+AIMLAPI_MODEL_LIST_URL = "https://api.aimlapi.com/v1/models?include=all"
+AIMLAPI_CHAT_TYPE = "openai/chat-completions"
 
 
 class ModelGone(AdvisorError):
@@ -1576,6 +1642,15 @@ def _fetch_model_list() -> dict[str, str | None]:
     nothing of the reader's in it. Network, so the tests fake it."""
     import httpx
 
+    if provider() == AIMLAPI:
+        # AI/ML API dates no model for removal, so every entry is None.
+        response = httpx.get(AIMLAPI_MODEL_LIST_URL, timeout=10)
+        response.raise_for_status()
+        return {
+            entry["id"]: None
+            for entry in response.json()["data"]
+            if entry.get("type") == AIMLAPI_CHAT_TYPE
+        }
     response = httpx.get(MODEL_LIST_URL, timeout=10)
     response.raise_for_status()
     return {entry["id"]: entry.get("expiration_date") for entry in response.json()["data"]}
@@ -1671,7 +1746,7 @@ def _remedy(status: int, chat: bool) -> str:
     )
     if status == 401:
         return (
-            "Check the key on openrouter.ai, put the right one in backend/.env, "
+            f"Check the key on {_site()}, put the right one in backend/.env, "
             "and start the app again."
         )
     if status == 403:
@@ -1758,6 +1833,11 @@ def _short_of_credit(error, body: dict, heavier: bool = False) -> tuple[str, str
             f"Wait {when}, then ask again; adding credit on openrouter.ai raises that amount."
             + lower,
         )
+    if provider() == AIMLAPI:
+        return (
+            "the API key or the account behind it does not have the credit this request needs",
+            "Add credit on aimlapi.com (Billing), then ask again.",
+        )
     return (
         "the API key or the account behind it does not have the credit this request "
         "needs" + figures("what is left"),
@@ -1837,18 +1917,19 @@ def _refused(
     high or max, and a 402 then says that a lower position holds less.
     """
     openai = sdk()
+    who = provider_name()
     if isinstance(error, openai.APITimeoutError):
         return AdvisorError(
-            f"OpenRouter did not answer in time ({error}). Ask again in a moment."
+            f"{who} did not answer in time ({error}). Ask again in a moment."
         )
     if isinstance(error, openai.APIConnectionError):
         return AdvisorError(
-            f"OpenRouter could not be reached ({error}). Check that this computer is "
+            f"{who} could not be reached ({error}). Check that this computer is "
             "online, then ask again."
         )
     if not isinstance(error, openai.APIStatusError):
         return AdvisorError(
-            f"The call to OpenRouter failed before it was answered ({error}). Ask "
+            f"The call to {who} failed before it was answered ({error}). Ask "
             "again in a moment."
         )
     body = error.body if isinstance(error.body, dict) else {}
@@ -1860,10 +1941,12 @@ def _refused(
         )
     else:
         means, remedy = _REFUSAL_MEANS.get(status), _remedy(status, chat)
+        if status == 401:
+            means = f"it does not accept the API key in backend/.env ({PROVIDERS[provider()][0]})"
     refused = (
-        f"OpenRouter refused the call to {model} with {status}"
+        f"{who} refused the call to {model} with {status}"
         + (f": {means}. " if means else ". ")
-        + f"{remedy} OpenRouter said: {said}."
+        + f"{remedy} {who} said: {said}."
         + _provider_said(body)
     )
     if status not in (400, 404):
@@ -1884,7 +1967,7 @@ def _refused(
     if entry in listed:
         return AdvisorError(refused)
     gone = (
-        f"The model {model} is no longer served by OpenRouter: it refused the call "
+        f"The model {model} is no longer served by {who}: it refused the call "
         f"({said}), and its public list of models no longer has it. {_where_set(model)}"
     )
     return ModelGone(gone + still_listed(entry, listed))
@@ -1898,7 +1981,7 @@ def still_listed(entry: str, listed: Iterable[str]) -> str:
     if not dated:
         return ""
     versions = "a dated version" if len(dated) == 1 else "dated versions"
-    return f" OpenRouter still lists {_and(dated)}, {versions} of it."
+    return f" {provider_name()} still lists {_and(dated)}, {versions} of it."
 
 
 # How an answer ended, in OpenRouter's normalised words, said for the reader.
@@ -2548,7 +2631,7 @@ def stream_llm(
         # here: it passes through, the `with` closes the stream, and no error
         # is invented for something that was a choice.
         raise AdvisorError(
-            f"The connection to OpenRouter broke while the answer was being "
+            f"The connection to {provider_name()} broke while the answer was being "
             f"written ({exc}). Ask again."
         ) from exc
     if ended not in ("stop", "tool_calls"):

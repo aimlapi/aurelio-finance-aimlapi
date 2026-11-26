@@ -51,6 +51,13 @@ _log = logging.getLogger(__name__)
 # asked, and the last read that came back, with the day it was read.
 ASKED_ON = "model_list_asked_on"
 KEPT = "model_list"
+
+
+def _named(key: str) -> str:
+    """The `settings` key for the gateway in use: OpenRouter's read keeps the
+    names it always had, and AI/ML API's is kept apart from it, so a switch of
+    gateway never reads the other's list as its own."""
+    return key if advisor.provider() == advisor.OPENROUTER else f"{key}_{advisor.provider()}"
 THREAD_NAME = "aurelio-model-list"
 
 
@@ -154,6 +161,9 @@ def warning(model: str, listing: Listing | None, where: str) -> str | None:
 def search_warning(listing: Listing | None) -> str | None:
     """What is said of the web search's model (`websearch.SEARCH_MODEL`) where
     a model that searches is about to be used, or None."""
+    if websearch.backend() == websearch.TOOLBOX:
+        # The Toolbox's search runs on no model of the list.
+        return None
     model = websearch.SEARCH_MODEL
     said = _said(model, listing, search=True)
     if said is None:
@@ -174,10 +184,10 @@ def _said(model: str, listing: Listing | None, *, search: bool) -> str | None:
     if not listing.has(model):
         if search:
             return (
-                f"The web searches run on {model}, which OpenRouter's list of models no "
+                f"The web searches run on {model}, which {advisor.provider_name()}'s list of models no "
                 "longer has, so a search may be refused."
             )
-        return f"OpenRouter's list of models no longer has {model}, so a call to it may be refused."
+        return f"{advisor.provider_name()}'s list of models no longer has {model}, so a call to it may be refused."
     day = listing.retires(model)
     if day is None:
         return None
@@ -230,7 +240,7 @@ def start_if_due() -> None:
     already started one today, or found one kept, or there is no key to call a
     model with. Returns at once."""
     global _tried_on
-    if not os.getenv("OPENROUTER_API_KEY"):
+    if not advisor.provider_key():
         return
     day = dated.today()
     with _guard:
@@ -259,9 +269,9 @@ def _read_in_background(day: str) -> None:
     db = SessionLocal()
     try:
         with sole_writer(db):
-            claimed = _value(db, ASKED_ON) != day
+            claimed = _value(db, _named(ASKED_ON)) != day
             if claimed:
-                _put(db, ASKED_ON, day)
+                _put(db, _named(ASKED_ON), day)
         if not claimed:
             # Asked already today, before a restart or by another process:
             # what came back then, if anything did, is the day's.
@@ -271,7 +281,7 @@ def _read_in_background(day: str) -> None:
             return
         listing = _listing(day, advisor._fetch_model_list())
         with sole_writer(db):
-            _put(db, KEPT, _dumped(listing))
+            _put(db, _named(KEPT), _dumped(listing))
         _keep(listing)
     except Exception as exc:
         _log.debug("OpenRouter's list of models was not read on %s: %s", day, exc)
@@ -284,8 +294,8 @@ def _store_in_background(listing: Listing) -> None:
     db = SessionLocal()
     try:
         with sole_writer(db):
-            _put(db, ASKED_ON, listing.day)
-            _put(db, KEPT, _dumped(listing))
+            _put(db, _named(ASKED_ON), listing.day)
+            _put(db, _named(KEPT), _dumped(listing))
     except Exception as exc:
         _log.debug("OpenRouter's list of models, read after a refusal, was not kept: %s", exc)
     finally:
@@ -313,7 +323,7 @@ def _dumped(listing: Listing) -> str:
 def _stored(db: Session) -> Listing | None:
     """The read kept in `settings`, or None when there is none or it cannot be
     read back."""
-    raw = _value(db, KEPT)
+    raw = _value(db, _named(KEPT))
     try:
         kept = json.loads(raw) if raw else None
         return _listing(str(kept["day"]), dict(kept["models"])) if kept else None
